@@ -31,6 +31,7 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.Map;
 import java.util.Queue;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.PriorityBlockingQueue;
@@ -44,13 +45,16 @@ import lombok.extern.java.Log;
 public class Network implements Iterable<MessageEnvelope> {
   static class Inbox {
     private static final long MIN_WAIT_TIME_NANOS = 1500000;
+    private static final long NO_MESSAGE_WAITING = -1;
 
     private final Queue<MessageEnvelope> messages = new ConcurrentLinkedQueue<>();
-    private final Queue<TimerEnvelope> timers = new PriorityBlockingQueue<>();
+    private final Queue<PendingTimer> timers = new PriorityBlockingQueue<>();
 
     // Reader thread state
     private volatile boolean waiting = false;
     private volatile long waitingEndTime = Long.MAX_VALUE;
+    private final AtomicLong numMessagesDequeued = new AtomicLong();
+    private final Map<String, Integer> timersDuringLivelock = new ConcurrentHashMap<>();
 
     // Writer thread state
     private volatile boolean newMessageAvailable = false;
@@ -72,7 +76,8 @@ public class Network implements Iterable<MessageEnvelope> {
     }
 
     void set(TimerEnvelope t) {
-      timers.add(t);
+      long dequeuesAtSet = messages.isEmpty() ? NO_MESSAGE_WAITING : numMessagesDequeued.get();
+      timers.add(new PendingTimer(t, dequeuesAtSet));
 
       long endTime = t.endTimeNanos();
 
@@ -86,33 +91,53 @@ public class Network implements Iterable<MessageEnvelope> {
     }
 
     MessageEnvelope pollMessage() {
-      return messages.poll();
+      return dequeueMessage();
+    }
+
+    private MessageEnvelope dequeueMessage() {
+      MessageEnvelope m = messages.poll();
+      if (m != null) {
+        numMessagesDequeued.incrementAndGet();
+      }
+      return m;
     }
 
     TimerEnvelope pollTimer() {
-      TimerEnvelope te = timers.peek();
-      if (te == null || !te.isDue()) {
+      PendingTimer pt = timers.peek();
+      if (pt == null || !pt.isDue()) {
         return null;
       }
-      return timers.poll();
+      return dequeueTimer();
+    }
+
+    private TimerEnvelope dequeueTimer() {
+      PendingTimer pt = timers.poll();
+      if (pt == null) {
+        return null;
+      }
+      if (numMessagesDequeued.get() == pt.dequeuesAtSet()) {
+        String timerName = pt.envelope().timer().getClass().getSimpleName();
+        timersDuringLivelock.merge(timerName, 1, Integer::sum);
+      }
+      return pt.envelope();
     }
 
     Event take() throws InterruptedException {
       while (true) {
         newTimerEndTime.set(Long.MAX_VALUE);
-        TimerEnvelope te = timers.peek();
-        if (te != null && te.isDue()) {
-          return timers.poll();
+        PendingTimer pt = timers.peek();
+        if (pt != null && pt.isDue()) {
+          return dequeueTimer();
         }
 
         newMessageAvailable = false;
-        MessageEnvelope me = messages.poll();
+        MessageEnvelope me = dequeueMessage();
         if (me != null) {
           return me;
         }
 
         // Wait for new message or timer
-        if (te == null) {
+        if (pt == null) {
           synchronized (this) {
             waiting = true;
             try {
@@ -126,10 +151,10 @@ public class Network implements Iterable<MessageEnvelope> {
 
         } else {
           // Deliver timers if they're close to being done
-          long endTime = te.endTimeNanos();
+          long endTime = pt.endTimeNanos();
           long waitTime = endTime - System.nanoTime();
           if (waitTime <= MIN_WAIT_TIME_NANOS) {
-            return timers.poll();
+            return dequeueTimer();
           }
 
           synchronized (this) {
@@ -157,7 +182,34 @@ public class Network implements Iterable<MessageEnvelope> {
     }
 
     Collection<TimerEnvelope> timers() {
-      return new LinkedList<>(timers);
+      LinkedList<TimerEnvelope> l = new LinkedList<>();
+      for (PendingTimer pt : timers) {
+        l.add(pt.envelope());
+      }
+      return l;
+    }
+
+    /** Timers delivered during a livelock (see {@link PendingTimer}), counted by class name. */
+    Map<String, Integer> timersDuringLivelock() {
+      return new TreeMap<>(timersDuringLivelock);
+    }
+
+    // helper record for detecting whether the system is livelocked.
+    // see RunState.timersDuringLivelock()
+    private record PendingTimer(TimerEnvelope envelope, long dequeuesAtSet)
+        implements Comparable<PendingTimer> {
+      @Override
+      public int compareTo(PendingTimer o) {
+        return envelope.compareTo(o.envelope);
+      }
+
+      boolean isDue() {
+        return envelope.isDue();
+      }
+
+      long endTimeNanos() {
+        return envelope.endTimeNanos();
+      }
     }
   }
 

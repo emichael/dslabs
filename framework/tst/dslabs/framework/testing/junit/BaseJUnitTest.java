@@ -30,6 +30,7 @@ import static dslabs.framework.testing.search.SearchResults.EndCondition.TIME_EX
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 
+import dslabs.framework.Address;
 import dslabs.framework.Client;
 import dslabs.framework.Command;
 import dslabs.framework.Node;
@@ -55,6 +56,7 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
 import lombok.SneakyThrows;
@@ -150,6 +152,11 @@ public abstract class BaseJUnitTest extends DSLabsJUnitTest {
             if (failedSearchTest) {
               fail("Search test failed.");
             }
+          } catch (Throwable t) {
+            if (isRunTest()) {
+              reportTimerLivelock();
+            }
+            throw t;
           } finally {
             try {
               cleanupTest();
@@ -201,6 +208,35 @@ public abstract class BaseJUnitTest extends DSLabsJUnitTest {
   }
 
   /* Run test helper methods */
+
+  /** Nodes need at least this many timers delivered during a livelock to be reported. */
+  private static final int LIVELOCK_TIMERS_REPORT_THRESHOLD = 100;
+
+  private void reportTimerLivelock() {
+    StringBuilder nodes = new StringBuilder();
+    Map<Address, Map<String, Integer>> timersDuringLivelock = runState.timersDuringLivelock();
+    for (Address address : timersDuringLivelock.keySet()) {
+      Map<String, Integer> counts = timersDuringLivelock.get(address);
+      int total = counts.values().stream().reduce(0, Integer::sum);
+      if (total >= LIVELOCK_TIMERS_REPORT_THRESHOLD) {
+        nodes.append(String.format("  - %s%n", address));
+        for (String type : counts.keySet()) {
+          nodes.append(String.format("      %s: %d%n", type, counts.get(type)));
+        }
+      }
+    }
+    if (nodes.length() == 0) {
+      return;
+    }
+    System.err.printf(
+        "%nTimer livelock detected! A timer was set and then later delivered without a single%n"
+            + "waiting message event being de-queued. (Timers that have fired have priority%n"
+            + "over messages.)%n%n"
+            + "Try redesigning your protocol to set fewer timers.%n%n"
+            + "Timers delivered during livelock:%n"
+            + "%s%n",
+        nodes);
+  }
 
   protected final void assertRunInvariantsHold() {
     PredicateResult r = runSettings.invariantViolated(runState);

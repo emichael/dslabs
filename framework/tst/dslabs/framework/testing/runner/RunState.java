@@ -40,6 +40,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nullable;
@@ -392,6 +393,25 @@ public class RunState extends AbstractState {
   @Override
   public Iterable<TimerEnvelope> timers(Address address) {
     return network.inbox(address).timers();
+  }
+
+  /**
+   * Counts the number of timers during which no messages were delivered. We call such a situation a
+   * "timer livelock" because it indicates that processing timers is preventing the system from
+   * processing messages. Usually this is because the system is setting too many timers (perhaps
+   * even thousands or tens of thousands of timers) and those timers reset themselves if they are
+   * not processed fast enough. Counts are returned on a per-node, per-timer-class basis. Zeros are
+   * omitted.
+   */
+  public synchronized Map<Address, Map<String, Integer>> timersDuringLivelock() {
+    Map<Address, Map<String, Integer>> result = new LinkedHashMap<>();
+    for (Address a : addresses()) {
+      Map<String, Integer> counts = network.inbox(a).timersDuringLivelock();
+      if (!counts.isEmpty()) {
+        result.put(a, counts);
+      }
+    }
+    return result;
   }
 
   @Override
