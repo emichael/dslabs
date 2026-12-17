@@ -168,7 +168,8 @@ public abstract class Node implements Serializable {
   @VizIgnore @NonNull private final Address address;
 
   /*
-   * INVARIANT: (environment == null && settings == null) || parentNode == null
+   * INVARIANT: (environment == null && settings == null && delivering == null)
+   *     || parentNode == null
    *
    * We do not store these as a sum type, as environment and settings must be transient, while
    * parentNode must not be transient.
@@ -188,6 +189,12 @@ public abstract class Node implements Serializable {
 
   /** The Node's parent (or {@code null} if this Node is a root Node). */
   @VizIgnore private @Nullable Node parentNode;
+
+  /**
+   * Whether the testing framework is currently delivering an event to this Node's hierarchy. If
+   * this is a sub-Node, this must be {@code null}.
+   */
+  private transient @Nullable Boolean delivering;
 
   /**
    * This Node's sub-Nodes, indexed by their ID. sub-Nodes must have a {@link SubAddress} composed
@@ -224,6 +231,27 @@ public abstract class Node implements Serializable {
     }
   }
 
+  /** Whether the testing framework is currently delivering an event to this Node's hierarchy. */
+  private boolean delivering() {
+    if (parentNode != null) {
+      return parentNode.delivering();
+    } else {
+      return delivering != null && delivering; // {null, false} are false, {true} is true
+    }
+  }
+
+  /**
+   * Records whether the testing framework is currently delivering an event to this Node's
+   * hierarchy.
+   */
+  private void delivering(boolean delivering) {
+    if (parentNode != null) {
+      parentNode.delivering(delivering);
+    } else {
+      this.delivering = delivering;
+    }
+  }
+
   /**
    * Takes any initialization steps necessary (potentially sending {@link Message}s and setting
    * {@link Timer}s).
@@ -256,6 +284,7 @@ public abstract class Node implements Serializable {
 
     subNode.parentNode = this;
     subNode.settings = null;
+    subNode.delivering = null;
     subNodes.put(subAddress.id(), subNode);
   }
 
@@ -444,7 +473,9 @@ public abstract class Node implements Serializable {
   }
 
   /**
-   * <b>Do not use.</b> Only used by testing framework.
+   * <b>Do not use.</b> Only used by testing framework. To pass a message to a sub-Node or to this
+   * Node from an event handler, use {@link #handleMessage(Message, Address)} or {@link
+   * #handleMessage(Message)}.
    *
    * <p>Uses reflection to find the appropriate message handler; calls that handler with the given
    * arguments.
@@ -455,7 +486,10 @@ public abstract class Node implements Serializable {
    * @hidden
    */
   public void handleMessage(Message message, Address sender, Address destination) {
-    handleMessageInternal(message, sender, destination, true);
+    deliver(
+        "handleMessage(message, sender, destination)",
+        "Use handleMessage(message, destination) or handleMessage(message) instead.",
+        () -> handleMessageInternal(message, sender, destination, true));
   }
 
   /**
@@ -521,7 +555,8 @@ public abstract class Node implements Serializable {
   }
 
   /**
-   * <b>Do not use.</b> Only used by testing framework.
+   * <b>Do not use.</b> Only used by testing framework. To set a timer, use {@link #set(Timer,
+   * int)}; to run this Node's timer handler immediately, use {@link #onTimer(Timer)}.
    *
    * <p>Uses reflection to find the appropriate timer handler; calls that handler with the given
    * argument.
@@ -531,7 +566,10 @@ public abstract class Node implements Serializable {
    * @hidden
    */
   public void onTimer(Timer timer, Address destination) {
-    onTimerInternal(timer, destination, true);
+    deliver(
+        "onTimer(timer, destination)",
+        "Use set(timer, timerLengthMillis), or onTimer(timer) instead.",
+        () -> onTimerInternal(timer, destination, true));
   }
 
   /**
@@ -544,6 +582,26 @@ public abstract class Node implements Serializable {
    */
   protected final void onTimer(Timer timer) {
     onTimerInternal(timer, address, false);
+  }
+
+  /**
+   * Runs {@code delivery} with this node's root marked as delivering an event. Reports an error if
+   * it was already delivering.
+   */
+  private void deliver(String called, String advice, Runnable delivery) {
+    if (delivering()) {
+      throw new IllegalStateException(
+          String.format(
+              "%s was called from inside an event handler. Event handlers must not call this"
+                  + " method directly. %s",
+              called, advice));
+    }
+    delivering(true);
+    try {
+      delivery.run();
+    } finally {
+      delivering(false);
+    }
   }
 
   @SneakyThrows
