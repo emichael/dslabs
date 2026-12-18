@@ -588,6 +588,7 @@ public abstract class Node implements Serializable {
    * Runs {@code delivery} with this node's root marked as delivering an event. Reports an error if
    * it was already delivering.
    */
+  // TODO: Use ScopedValue instead of a delivering field once we drop support for Java 21.
   private void deliver(String called, String advice, Runnable delivery) {
     if (delivering()) {
       throw new IllegalStateException(
