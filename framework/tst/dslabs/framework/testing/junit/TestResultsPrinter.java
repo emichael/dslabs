@@ -30,6 +30,8 @@ import com.google.common.base.Throwables;
 import java.text.NumberFormat;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 import org.apache.commons.lang3.StringUtils;
 import org.junit.runner.Description;
 import org.junit.runner.Result;
@@ -45,11 +47,19 @@ class TestResultsPrinter extends RunListener {
   private int numPassed = 0;
   private boolean testFailed = false;
   private long startMillis = 0;
+  private final List<Description> failedTests = new ArrayList<>();
 
   @Override
   public void testRunFinished(Result result) {
     System.out.println(large_sep);
     System.out.println();
+    if (!failedTests.isEmpty()) {
+      System.out.println("Failed tests:");
+      for (Description d : failedTests) {
+        System.out.printf("  %s: %s%n", fullTestNumber(d), testName(d));
+      }
+      System.out.println();
+    }
     System.out.printf("Tests passed: %d/%d%n", numPassed, result.getRunCount());
     System.out.printf(
         "Points: %s/%s (%.2f%%)%n",
@@ -103,6 +113,7 @@ class TestResultsPrinter extends RunListener {
       numPassed++;
       System.out.print("...PASS");
     } else {
+      failedTests.add(description);
       System.out.print("...FAIL");
     }
     System.out.printf(
