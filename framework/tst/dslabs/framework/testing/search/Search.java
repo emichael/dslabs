@@ -43,6 +43,7 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -556,7 +557,7 @@ class RandomDFS extends Search {
         current = next, next = null) {
 
       List<Event> events = new ArrayList<>(current.events(settings));
-      Collections.shuffle(events);
+      Collections.shuffle(events, ThreadLocalRandom.current());
 
       for (Event event : events) {
         SearchState s = current.stepEvent(event, settings, true);
